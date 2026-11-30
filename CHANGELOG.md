@@ -2,6 +2,12 @@
 
 Error codes, JSON field names and the film grain table format stay compatible within a major version. Messages meant for people may change in any release.
 
+## 0.5.1 - 2026-11-30
+
+### Fixes
+
+- `diff --allow-vfr` stopped with `frame_rate_mismatch` when the two videos state different nominal frame rates, as a variable frame rate source and its denoised encode can. A Blu-ray remux of mostly 24000/1001 film with 30000/1001 stretches can be stated as 29.970 fps, while mkvmerge states the encode's most common gap, rounded to a millisecond, as 23.810 fps. Their frames are paired in order, so regrain now accepts different rates there and reads the frame times of both videos to find them, then stops with `frame_count_mismatch` when the frame counts differ. Constant frame rate videos with different rates are refused as before.
+
 ## 0.5.0 - 2026-11-17
 
 ### Changes

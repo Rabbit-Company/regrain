@@ -460,6 +460,77 @@ fn diff_pairs_frames_of_variable_frame_rate_videos_in_order() {
 }
 
 #[test]
+fn diff_pairs_variable_frame_rate_videos_whose_nominal_rates_differ() {
+  let dir = workspace("vfr-rates");
+  let base = path(&dir, "base.mkv");
+  let noisy = path(&dir, "noisy.mkv");
+  let clean = path(&dir, "clean.mkv");
+  let short = path(&dir, "short.mkv");
+  let base_args = [
+    "-f",
+    "lavfi",
+    "-i",
+    "testsrc2=size=256x192:rate=30",
+    "-frames:v",
+    "480",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:v",
+    "ffv1",
+    &base,
+  ];
+  // A source stated as 30 fps but timed as mostly 24 fps film, as a Blu-ray remux can be.
+  let noisy_args = [
+    "-i",
+    &base,
+    "-vf",
+    "settb=1/1000,setpts='if(lt(N,200),N/24,if(lt(N,280),200/24+(N-200)/30,200/24+80/30+(N-280)/24))/TB',noise=c0s=6:c0f=t",
+    "-fps_mode",
+    "passthrough",
+    "-enc_time_base",
+    "1/1000",
+    "-c:v",
+    "ffv1",
+    &noisy,
+  ];
+  // The same frames at a constant 24 fps, as a denoised encode states the rate of its most common gap.
+  let clean_args = ["-i", &base, "-vf", "setpts=N/24/TB", "-r", "24", "-c:v", "ffv1", &clean];
+  let short_args = ["-i", &clean, "-frames:v", "479", "-c:v", "ffv1", &short];
+  if !ffmpeg(&base_args) || !ffmpeg(&noisy_args) || !ffmpeg(&clean_args) || !ffmpeg(&short_args) {
+    eprintln!("skipped: ffmpeg is not available");
+    return;
+  }
+  let table = path(&dir, "vfr.tbl");
+  let diff = |source: &str, denoised: &str| {
+    regrain(&[
+      "diff",
+      source,
+      denoised,
+      "-o",
+      &table,
+      "-y",
+      "--allow-vfr",
+      "--progress",
+      "json",
+      "--threads",
+      "4",
+    ])
+  };
+  let result = diff(&noisy, &clean);
+  let stdout = String::from_utf8_lossy(&result.stdout);
+  assert!(result.status.success(), "{stdout}");
+  assert!(stdout.contains("\"mismatched_frames\":0,"), "{stdout}");
+  let refused = diff(&noisy, &short);
+  assert!(!refused.status.success());
+  assert!(String::from_utf8_lossy(&refused.stdout).contains("frame_count_mismatch"));
+  // Two constant frame rate videos at different rates hold different frames, with or without --allow-vfr.
+  let refused = diff(&base, &clean);
+  assert!(!refused.status.success());
+  assert!(String::from_utf8_lossy(&refused.stdout).contains("frame_rate_mismatch"));
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn matroska_output_keeps_tracks_interleaved() {
   let dir = workspace("interleave");
   let clean = path(&dir, "clean.mkv");

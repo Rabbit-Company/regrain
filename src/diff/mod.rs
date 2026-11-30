@@ -449,7 +449,23 @@ pub fn run(options: &DiffOptions) -> Result<(GrainTable, DiffReport)> {
       ));
     }
   }
-  if (source_info.fps() - denoised_info.fps()).abs() > 0.01 {
+  // Paired in order, a variable frame rate video can state another nominal rate than its pair.
+  let rates_differ = (source_info.fps() - denoised_info.fps()).abs() > 0.01;
+  if rates_differ && (source_info.frame_times.is_some() || denoised_info.frame_times.is_some()) {
+    for (info, path) in [(&mut source_info, &options.source), (&mut denoised_info, &options.denoised)] {
+      if info.frame_times.is_none() && path.as_os_str() != "-" {
+        info.load_frame_times(path, &ffprobe)?;
+      }
+    }
+    if let (Some(source_frames), Some(denoised_frames)) = (source_info.frames, denoised_info.frames)
+      && source_frames != denoised_frames
+    {
+      return Err(fail(
+        "frame_count_mismatch",
+        format!("the source has {source_frames} frames and the denoised video {denoised_frames}"),
+      ));
+    }
+  } else if rates_differ {
     return Err(fail(
       "frame_rate_mismatch",
       format!(
