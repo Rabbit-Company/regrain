@@ -75,6 +75,25 @@ fn apply_export_and_remove_round_trip() {
     assert!(regrain(&["export", &output, "-o", &exported, "-y"]).status.success());
     assert_eq!(std::fs::read_to_string(&exported).unwrap(), TABLE);
   }
+  let delayed_table = TABLE.split("E 5000000 9223372036854775807").next().unwrap().replacen(
+    "E 0 5000000 1 100 1",
+    "E 0 5000000 0 7391 0\nE 5000000 9223372036854775807 1 100 1",
+    1,
+  );
+  let delayed_path = path(&dir, "delayed.tbl");
+  std::fs::write(&delayed_path, delayed_table).unwrap();
+  let delayed = regrain(&[
+    "apply",
+    &clean,
+    "-o",
+    &path(&dir, "delayed.ivf"),
+    "-t",
+    &delayed_path,
+    "--progress",
+    "json",
+  ]);
+  assert!(delayed.status.success(), "{}", String::from_utf8_lossy(&delayed.stderr));
+  assert!(String::from_utf8_lossy(&delayed.stdout).contains("\"grained_frames\":12,"));
   let compact = std::fs::metadata(path(&dir, "compact.ivf")).unwrap().len();
   let full = std::fs::metadata(path(&dir, "full.ivf")).unwrap().len();
   assert!(compact < full);

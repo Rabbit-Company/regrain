@@ -1,6 +1,6 @@
 [package]
 name = "regrain"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -9,11 +9,11 @@ readme = "README.md"
 repository = "https://github.com/Rabbit-Company/regrain"
 
 [dependencies]
-anyhow = "1.0.104"
-clap = { version = "4.6.7", features = ["derive"] }
-clap_complete = "4.6.11"
-clap_mangen = "0.3.3"
-ctrlc = { version = "3.5.2", features = ["termination"] }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.12"
+clap_mangen = "0.3.4"
+ctrlc = { version = "3.5.4", features = ["termination"] }
 rabbit-av1 = "0.1.4"
 
 [profile.release]

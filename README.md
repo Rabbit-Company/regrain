@@ -55,8 +55,8 @@ A build that is too new for the CPU crashes with an illegal instruction error an
 On Linux and macOS:
 
 ```sh
-tar -xzf regrain-v0.3.3-linux-x86_64-v3.tar.gz
-sudo install regrain-v0.3.3-linux-x86_64-v3/regrain /usr/local/bin/
+tar -xzf regrain-v0.5.2-linux-x86_64-v3.tar.gz
+sudo install regrain-v0.5.2-linux-x86_64-v3/regrain /usr/local/bin/
 ```
 
 The macOS binaries are not signed. If macOS refuses to open it, clear the quarantine flag once:
@@ -184,6 +184,8 @@ Blocks where the source is perfectly constant, such as letterbox bars, are not m
 ```sh
 regrain apply <INPUT> -o <OUTPUT> --table <TABLE>
 ```
+
+A table may start with entries whose `apply_grain` and `update_parameters` are both 0, as SvtFgEssential writes for frames without grain. `apply` leaves those frames without grain and applies later entries when they provide their own parameters. An entry that applies grain with `update_parameters` 0 still needs an earlier parameter set.
 
 | Option            | Meaning                                                                                           |
 | ----------------- | ------------------------------------------------------------------------------------------------- |

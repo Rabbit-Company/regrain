@@ -132,7 +132,12 @@ pub fn parse_document(text: &str) -> Result<Document> {
   for (entry, has_params) in entries.iter_mut().zip(has_params) {
     if entry.reused && !has_params {
       let Some(params) = &previous else {
-        bail!("line {}: the entry reuses earlier parameters, but there are none", entry.line);
+        if entry.apply {
+          bail!("line {}: the entry reuses earlier parameters, but there are none", entry.line);
+        }
+        // A no-grain entry needs no parameters, even when it comes first.
+        entry.reused = false;
+        continue;
       };
       entry.segment.params = params.clone();
     } else {
@@ -360,6 +365,27 @@ mod tests {
     assert!(GrainTable::parse("filmgrn1\nE 0 100 1 7 0\n").is_err());
     let reused: Vec<bool> = parse_document(text).unwrap().entries.iter().map(|entry| entry.reused).collect();
     assert_eq!(reused, [false, true, false, true]);
+  }
+
+  #[test]
+  fn accepts_initial_no_grain_entries_without_parameters() {
+    let text = SAMPLE
+      .replacen("filmgrn1\n", "filmgrn1\nE 0 100 0 7391 0\nE 100 200 0 10772 0\n", 1)
+      .replacen("E 0 417083 1", "E 200 417083 1", 1);
+    let document = parse_document(&text).unwrap();
+    assert_eq!(document.entries.len(), 4);
+    assert!(!document.entries[0].reused);
+    assert!(!document.entries[1].reused);
+    let table = GrainTable::parse(&text).unwrap();
+    assert_eq!(table.segments.len(), 2);
+    assert_eq!(table.segments[0].start, 200);
+    assert_eq!(table.segments[0].params, GrainTable::parse(SAMPLE).unwrap().segments[0].params);
+
+    let error = GrainTable::parse("filmgrn1\nE 0 100 0 7391 0\nE 100 200 1 7 0\n").unwrap_err();
+    assert!(
+      format!("{error:#}").contains("line 3: the entry reuses earlier parameters"),
+      "{error:#}"
+    );
   }
 
   #[test]

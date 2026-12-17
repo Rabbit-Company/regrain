@@ -2,6 +2,16 @@
 
 Error codes, JSON field names and the film grain table format stay compatible within a major version. Messages meant for people may change in any release.
 
+## 0.5.2 - 2026-12-17
+
+### Fixes
+
+- `apply` accepts tables that start with entries without grain or parameter lines, as SvtFgEssential writes for frames without grain. A later entry that applies grain must provide parameters before any entry can reuse them.
+
+### Other changes
+
+- Updated `anyhow`, `clap`, `clap_complete`, `clap_mangen` and `ctrlc`, along with their locked dependencies.
+
 ## 0.5.1 - 2026-11-30
 
 ### Fixes
