@@ -139,6 +139,38 @@ fn apply_export_and_remove_round_trip() {
     assert!(decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
   }
 
+  // One entry per frame, as SvtFgEssential writes. Only stepped seeds merge on export.
+  let params = TABLE.lines().skip(2).take(7).collect::<Vec<_>>().join("\n");
+  let per_frame = |seeds: &[u64]| {
+    let mut text = String::from("filmgrn1\n");
+    for (frame, seed) in (0u64..).zip(seeds) {
+      let end = if frame == 23 {
+        9223372036854775807
+      } else {
+        (frame + 1) * 10_000_000 / 24
+      };
+      text += &format!("E {} {end} 1 {seed} 1\n{params}\n", frame * 10_000_000 / 24);
+    }
+    text
+  };
+  let stepped: Vec<u64> = (0..24).map(|frame| (7391 + frame * 3381) % 65536).collect();
+  let chosen: Vec<u64> = (0..24).map(|frame| 1 + frame * frame * 997 % 65535).collect();
+  for (name, seeds, entries) in [("stepped", stepped, 1), ("fixed", vec![1; 24], 24), ("chosen", chosen, 24)] {
+    let table = path(&dir, &format!("{name}.tbl"));
+    std::fs::write(&table, per_frame(&seeds)).unwrap();
+    let output = path(&dir, &format!("{name}.ivf"));
+    assert!(regrain(&["apply", &clean, "-o", &output, "-t", &table]).status.success());
+    let exported = path(&dir, &format!("{name}-exported.tbl"));
+    assert!(regrain(&["export", &output, "-o", &exported]).status.success());
+    let text = std::fs::read_to_string(&exported).unwrap();
+    assert_eq!(text.matches("\nE ").count(), entries, "{name}: {text}");
+    let again = path(&dir, &format!("{name}-again.ivf"));
+    assert!(regrain(&["apply", &clean, "-o", &again, "-t", &exported]).status.success());
+    let twice = path(&dir, &format!("{name}-twice.tbl"));
+    assert!(regrain(&["export", &again, "-o", &twice]).status.success());
+    assert_eq!(std::fs::read_to_string(&twice).unwrap(), text, "{name}");
+  }
+
   let matroska = path(&dir, "grain.mkv");
   assert!(regrain(&["apply", &clean, "-o", &matroska, "-t", &table]).status.success());
   let exported = path(&dir, "matroska.tbl");

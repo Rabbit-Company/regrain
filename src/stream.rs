@@ -38,12 +38,19 @@ impl Stage {
 // Called with the stage, the frames done in it and its total when known.
 pub type Progress<'a> = &'a dyn Fn(Stage, u64, Option<u64>);
 
+struct Shown {
+  ticks: u64,
+  // Earlier than ticks when the frame is shown again.
+  first: u64,
+  decoded: Option<usize>,
+  grain: FrameGrain,
+}
+
 struct Scan {
   // Temporal units, which are the frames a container or IVF stores.
   packets: u64,
   display: Vec<Option<u64>>,
-  // Display time, the time the decoded frame was first shown, and its grain.
-  shown: Vec<(u64, u64, FrameGrain)>,
+  shown: Vec<Shown>,
   had_grain: bool,
   format: Option<ChromaFormat>,
 }
@@ -100,7 +107,12 @@ fn scan_reader(reader: &mut VideoReader, fps: Option<(u32, u32)>, progress: &dyn
           Some(index) => *result.display[index].get_or_insert(ticks),
           None => ticks,
         };
-        result.shown.push((ticks, first, slot_grain[slot].clone()));
+        result.shown.push(Shown {
+          ticks,
+          first,
+          decoded: slot_frame[slot],
+          grain: slot_grain[slot].clone(),
+        });
         if header.is_key() {
           slot_frame = [slot_frame[slot]; NUM_REF_FRAMES];
           let grain = slot_grain[slot].clone();
@@ -116,7 +128,12 @@ fn scan_reader(reader: &mut VideoReader, fps: Option<(u32, u32)>, progress: &dyn
         CodedGrain::Absent | CodedGrain::NotApplied => None,
       };
       if header.show_frame {
-        result.shown.push((ticks, ticks, grain.clone()));
+        result.shown.push(Shown {
+          ticks,
+          first: ticks,
+          decoded: Some(index),
+          grain: grain.clone(),
+        });
       }
       for slot in 0..NUM_REF_FRAMES {
         if header.refresh_frame_flags >> slot & 1 == 1 {
@@ -127,14 +144,14 @@ fn scan_reader(reader: &mut VideoReader, fps: Option<(u32, u32)>, progress: &dyn
     }
   }
   result.format = parser.format();
-  let pts: Vec<u64> = result.shown.iter().map(|(pts, _, _)| *pts).collect();
+  let pts: Vec<u64> = result.shown.iter().map(|shown| shown.ticks).collect();
   let timeline = Timeline::new(&pts, reader.rate, reader.scale, fps);
   let ticks = |pts: u64| timeline.time(pts, TICKS_PER_SECOND);
   for time in result.display.iter_mut().flatten() {
     *time = ticks(*time);
   }
-  for (shown, first, _) in &mut result.shown {
-    (*shown, *first) = (ticks(*shown), ticks(*first));
+  for shown in &mut result.shown {
+    (shown.ticks, shown.first) = (ticks(shown.ticks), ticks(shown.first));
   }
   Ok(result)
 }
@@ -142,12 +159,31 @@ fn scan_reader(reader: &mut VideoReader, fps: Option<(u32, u32)>, progress: &dyn
 pub fn export(path: &Path, ffmpeg: &str, fps: Option<(u32, u32)>, progress: Progress) -> Result<(GrainTable, usize)> {
   let mut scan = scan(path, ffmpeg, fps, &|done| progress(Stage::Read, done, None))?;
   let shown = scan.shown.len();
-  scan.shown.sort_by_key(|(ticks, _, _)| *ticks);
+  scan.shown.sort_by_key(|shown| shown.ticks);
   let mut table = GrainTable::default();
   let mut previous: Option<GrainParams> = None;
-  for (ticks, _, grain) in scan.shown {
+  let mut last: Option<(&Shown, u16)> = None;
+  for frame in &scan.shown {
+    let ticks = frame.ticks;
+    let grain = &frame.grain;
     let params = grain.as_ref().map(|(params, _)| params);
-    if params == previous.as_ref() {
+    let repeated = frame.first != ticks;
+    // Merge only while applying the entry again gives the same seeds.
+    let seed = grain.as_ref().map(|(_, seed)| *seed);
+    let continues = repeated
+      || match (last, seed) {
+        (_, None) => true,
+        (Some((last, last_seed)), Some(seed)) => {
+          next_seed(last_seed) == seed
+            || decode_step((last.decoded, last_seed), (frame.decoded, seed))
+            || millisecond_step((last.ticks, last_seed), (ticks, seed))
+        }
+        (None, Some(_)) => false,
+      };
+    if !repeated {
+      last = seed.map(|seed| (frame, seed));
+    }
+    if params == previous.as_ref() && continues {
       continue;
     }
     if previous.is_some()
@@ -159,7 +195,7 @@ pub fn export(path: &Path, ffmpeg: &str, fps: Option<(u32, u32)>, progress: Prog
     if table.segments.last().is_some_and(|last| last.end <= last.start) {
       table.segments.pop();
     }
-    if let Some((params, seed)) = &grain {
+    if let Some((params, seed)) = grain {
       table.segments.push(Segment {
         start: ticks,
         end: OPEN_END,
@@ -239,7 +275,7 @@ fn verify(
     ));
   }
   // A frame shown twice keeps the grain of its first showing.
-  for (_, ticks, grain) in &written.shown {
+  for Shown { first: ticks, grain, .. } in &written.shown {
     let expected = table
       .and_then(|table| segment_at(table, *ticks).map(|index| table.segments[index].params.normalized(format)))
       .filter(|params| !params.is_empty());
@@ -276,22 +312,59 @@ fn verify(
   Ok(())
 }
 
-// Every frame needs its own seed or the grain pattern stands still, unless a
-// still pattern is what was asked for. The first frame of a segment keeps the
-// table's seed, so an exported table matches.
-fn frame_seed(segment: &Segment, ticks: u64, static_grain: bool) -> u16 {
-  if static_grain {
-    return segment.seed;
+// As libaom and SVT-AV1-Essential step seeds. Seed 0 gives no luma grain.
+fn next_seed(seed: u16) -> u16 {
+  match seed.wrapping_add(3381) {
+    0 => 7391,
+    next => next,
   }
-  let milliseconds = (ticks.saturating_sub(segment.start) + 5_000) / 10_000;
-  (segment.seed as u64).wrapping_add(milliseconds.wrapping_mul(40503)) as u16
+}
+
+// libaom steps seeds in decode order.
+fn decode_step(previous: (Option<usize>, u16), next: (Option<usize>, u16)) -> bool {
+  let (Some(from), Some(to)) = (previous.0, next.0) else {
+    return false;
+  };
+  let steps = to as i64 - from as i64;
+  steps != 0 && (previous.1 as i64 + steps * 3381).rem_euclid(65536) == next.1 as i64
+}
+
+// regrain 0.5 and earlier added 40503 per millisecond from the table entry's start,
+// which can lie up to a millisecond off a frame.
+fn millisecond_step(previous: (u64, u16), next: (u64, u16)) -> bool {
+  let milliseconds = (next.0.saturating_sub(previous.0) + 5_000) / 10_000;
+  (milliseconds.saturating_sub(1)..=milliseconds + 1)
+    .any(|step| (previous.1 as u64).wrapping_add(step.wrapping_mul(40503)) as u16 == next.1)
+}
+
+// Every frame needs its own seed or the grain pattern stands still. Seeds step in
+// display order from the entry's seed, as SVT-AV1-Essential does with --fgs-table.
+fn frame_seeds(table: &GrainTable, display: &[Option<u64>], static_grain: bool) -> Vec<(u64, u16)> {
+  let mut times: Vec<u64> = display.iter().flatten().copied().collect();
+  times.sort_unstable();
+  times.dedup();
+  let mut previous: Option<(usize, u16)> = None;
+  let mut seeds = Vec::with_capacity(times.len());
+  for ticks in times {
+    let Some(segment) = segment_at(table, ticks) else {
+      previous = None;
+      continue;
+    };
+    let seed = match previous {
+      Some((last, seed)) if last == segment && !static_grain => next_seed(seed),
+      _ => table.segments[segment].seed,
+    };
+    seeds.push((ticks, seed));
+    previous = Some((segment, seed));
+  }
+  seeds
 }
 
 struct Rewriter<'a> {
   table: Option<&'a GrainTable>,
   display: Vec<Option<u64>>,
+  seeds: Vec<(u64, u16)>,
   compact: bool,
-  static_grain: bool,
   normalized: Vec<Option<GrainParams>>,
   format: Option<ChromaFormat>,
   slot_segment: [Option<usize>; NUM_REF_FRAMES],
@@ -302,11 +375,12 @@ struct Rewriter<'a> {
 
 impl<'a> Rewriter<'a> {
   fn new(table: Option<&'a GrainTable>, display: Vec<Option<u64>>, compact: bool, static_grain: bool) -> Self {
+    let seeds = table.map(|table| frame_seeds(table, &display, static_grain)).unwrap_or_default();
     Rewriter {
       table,
       display,
+      seeds,
       compact,
-      static_grain,
       normalized: Vec::new(),
       format: None,
       slot_segment: [None; NUM_REF_FRAMES],
@@ -343,10 +417,10 @@ impl<'a> Rewriter<'a> {
       match self.segment_for(format) {
         None => w.bit(false),
         Some(segment) => {
-          let table = self.table.unwrap();
           w.bit(true);
-          let ticks = self.display.get(self.index).copied().flatten().unwrap_or(0);
-          w.bits(frame_seed(&table.segments[segment], ticks, self.static_grain) as u32, 16);
+          let ticks = self.display[self.index].unwrap();
+          let seed = self.seeds[self.seeds.partition_point(|(time, _)| *time < ticks)].1;
+          w.bits(seed as u32, 16);
           let reference = if self.compact && header.is_inter() {
             header
               .ref_frame_idx
@@ -556,12 +630,45 @@ mod tests {
   }
 
   #[test]
-  fn static_grain_keeps_the_entry_seed() {
+  fn seeds_step_in_display_order_from_each_entry_seed() {
     let table = GrainTable::parse(TABLE).unwrap();
-    let segment = &table.segments[0];
-    assert_eq!(frame_seed(segment, 0, false), 100);
-    assert_ne!(frame_seed(segment, 417_083, false), 100);
-    assert_eq!(frame_seed(segment, 417_083, true), 100);
+    // Frames 0 to 6 at 24 fps in decode order, with a frame that is never shown.
+    let frame = |n: u64| Some(n * TICKS_PER_SECOND / 24);
+    let display = [frame(0), frame(4), frame(2), None, frame(1), frame(3), frame(6), frame(5)];
+    let seeds: Vec<u16> = frame_seeds(&table, &display, false).iter().map(|(_, seed)| *seed).collect();
+    assert_eq!(seeds, [100, 3481, 6862, 10243, 13624, 200, 3581]);
+    let still: Vec<u16> = frame_seeds(&table, &display, true).iter().map(|(_, seed)| *seed).collect();
+    assert_eq!(still, [100, 100, 100, 100, 100, 200, 200]);
+  }
+
+  #[test]
+  fn seeds_skip_zero_as_encoders_do() {
+    assert_eq!(next_seed(7391), 10772);
+    assert_eq!(next_seed(64868), 2713);
+    assert_eq!(next_seed(62155), 7391);
+  }
+
+  #[test]
+  fn seeds_libaom_steps_in_decode_order_are_recognized() {
+    // libaom's seeds in display order, for frames decoded as 0, 5, 4 and 6.
+    assert!(decode_step((Some(0), 1000), (Some(5), 17905)));
+    assert!(decode_step((Some(5), 17905), (Some(4), 14524)));
+    assert!(decode_step((Some(4), 14524), (Some(6), 21286)));
+    assert!(!decode_step((Some(4), 14524), (Some(6), 14524)));
+    assert!(!decode_step((Some(4), 14524), (None, 17905)));
+  }
+
+  #[test]
+  fn seeds_of_older_versions_are_recognized() {
+    let old = |start: u64, ticks: u64| (100 + (ticks - start + 5_000) / 10_000 * 40503) as u16;
+    for start in [0, 4_999, 5_000, 9_999] {
+      let frames: Vec<u64> = (1..48).map(|n| start.max(n * 1001 * TICKS_PER_SECOND / 24000)).collect();
+      for pair in frames.windows(2) {
+        assert!(millisecond_step((pair[0], old(start, pair[0])), (pair[1], old(start, pair[1]))));
+      }
+    }
+    assert!(!millisecond_step((0, 100), (417_083, 100)));
+    assert!(!millisecond_step((0, 100), (417_083, next_seed(100))));
   }
 
   struct Rng(u64);

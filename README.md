@@ -55,8 +55,8 @@ A build that is too new for the CPU crashes with an illegal instruction error an
 On Linux and macOS:
 
 ```sh
-tar -xzf regrain-v0.5.2-linux-x86_64-v3.tar.gz
-sudo install regrain-v0.5.2-linux-x86_64-v3/regrain /usr/local/bin/
+tar -xzf regrain-v0.6.0-linux-x86_64-v3.tar.gz
+sudo install regrain-v0.6.0-linux-x86_64-v3/regrain /usr/local/bin/
 ```
 
 The macOS binaries are not signed. If macOS refuses to open it, clear the quarantine flag once:
@@ -213,7 +213,7 @@ Only frame headers are rewritten. The picture data is copied, so the step takes 
 
 Frames between table entries, and frames after the last entry when it has an end time, get no grain. A frame that is decoded early and shown later gets the entry of the time it is shown.
 
-Each frame gets its own seed, derived from the table entry's seed and the frame's time, so the grain moves like film grain. The first frame of an entry keeps the entry's seed. With `--static-grain` every frame uses the entry's seed as written in the table, so the decoder lays the same pattern over every frame of the entry, like a texture on the screen. The pattern still changes where the next entry starts, unless both entries have the same seed. This suits light grain on footage that mostly stands still, such as grain that only hides banding in anime. Where the camera pans, the pattern stays in place while the picture moves under it, and on large flat areas the repetition in how AV1 builds grain from one small pattern can show. Scenes that `diff` splits into many short entries, such as flashing lights, get a new pattern with every entry.
+Each frame gets its own seed, so the grain moves like film grain. The first frame of an entry keeps the entry's seed, and every later frame in display order adds 3381 to the seed of the frame before, skipping 0 for 7391. SVT-AV1-Essential steps seeds the same way with `--fgs-table`, so a table gives the same seeds in regrain and in the encoder. libaom steps them in the order it encodes frames, so its seeds within an entry differ. A table with an entry for every frame, as SvtFgEssential writes, keeps the seed of every frame. With `--static-grain` every frame uses the entry's seed as written in the table, so the decoder lays the same pattern over every frame of the entry, like a texture on the screen. The pattern still changes where the next entry starts, unless both entries have the same seed. This suits light grain on footage that mostly stands still, such as grain that only hides banding in anime. Where the camera pans, the pattern stays in place while the picture moves under it, and on large flat areas the repetition in how AV1 builds grain from one small pattern can show. Scenes that `diff` splits into many short entries, such as flashing lights, get a new pattern with every entry.
 
 By default a frame that uses the same parameters as one of its reference frames stores only a new seed and a pointer to that frame. This is standard AV1 and decodes to the same picture as full headers, with a fraction of the size.
 
@@ -227,7 +227,7 @@ Tables from any tool are adjusted where AV1 requires it. For example, in 4:2:0 v
 regrain export <INPUT> -o <TABLE>
 ```
 
-Consecutive frames with the same parameters become one table entry, with the seed of its first frame. Frames without grain are left out, so stretches without grain become gaps between entries. A table exported from a video that regrain wrote therefore has one entry for each change of parameters in the applied table. Entries that differ only in their seed, as in tables that SVT-AV1-Essential writes with one entry per frame, become one entry, and entries with `apply_grain` 0 become gaps. Every frame still has the grain and the seed the applied table gave it, and a table that regrain wrote is exported identical to it. Entries start and end at frame times counted as for `apply`, so a table exported from an encode places every change where the encoder's table did.
+Consecutive frames with the same parameters become one table entry, with the seed of its first frame, as long as their seeds step as `apply` steps them. Applying the exported table again then gives every frame the same grain and the same seed. Frames whose seeds follow another pattern, such as one seed on every frame from `--static-grain` or SvtFgEssential's `--seed`, or a chosen sequence from `--seed -1`, keep an entry each. Seeds that libaom stepped, and seeds from regrain 0.5 and earlier, also become one entry, but applying that entry again gives the later frames new seeds. Frames without grain are left out, so stretches without grain become gaps between entries, and entries with `apply_grain` 0 become gaps. A table that regrain wrote is exported identical to it. Entries start and end at frame times counted as for `apply`, so a table exported from an encode places every change where the encoder's table did.
 
 ## remove
 

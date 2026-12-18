@@ -2,6 +2,16 @@
 
 Error codes, JSON field names and the film grain table format stay compatible within a major version. Messages meant for people may change in any release.
 
+## 0.6.0 - 2026-12-18
+
+### Changes
+
+- `apply` steps the seed by 3381 per frame within a table entry, in the order frames are shown, as SVT-AV1-Essential does with `--fgs-table`. It added 40503 for every millisecond from the start of the entry. The first frame of an entry still gets the entry's seed. A table now gives the same seeds in regrain and in that encoder.
+
+### Fixes
+
+- `export` merged frames with the same parameters whatever their seeds, so a table with an entry for every frame, as SvtFgEssential writes, lost all seeds but the first of each run. Applying the exported table again gave those frames other seeds than the table had, which changes the grain where the seeds were chosen with `--seed` or `--seed -1`. Frames now stay in one entry only when their seeds step as `apply`, SVT-AV1-Essential or libaom step them, or as regrain 0.5 and earlier did. Other seeds keep an entry for each frame, and applying the exported table again gives every frame its seed.
+
 ## 0.5.2 - 2026-12-17
 
 ### Fixes
