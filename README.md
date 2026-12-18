@@ -227,7 +227,7 @@ Tables from any tool are adjusted where AV1 requires it. For example, in 4:2:0 v
 regrain export <INPUT> -o <TABLE>
 ```
 
-Consecutive frames with the same parameters become one table entry. A table exported from a video that regrain wrote has the same entries as the table that was applied, and is identical to it when regrain wrote that table too. Entries start and end at frame times counted as for `apply`, so a table exported from an encode places every change where the encoder's table did.
+Consecutive frames with the same parameters become one table entry, with the seed of its first frame. Frames without grain are left out, so stretches without grain become gaps between entries. A table exported from a video that regrain wrote therefore has one entry for each change of parameters in the applied table. Entries that differ only in their seed, as in tables that SVT-AV1-Essential writes with one entry per frame, become one entry, and entries with `apply_grain` 0 become gaps. Every frame still has the grain and the seed the applied table gave it, and a table that regrain wrote is exported identical to it. Entries start and end at frame times counted as for `apply`, so a table exported from an encode places every change where the encoder's table did.
 
 ## remove
 
